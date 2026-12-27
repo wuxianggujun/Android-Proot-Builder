@@ -52,6 +52,22 @@
 
 static bool seccomp_after_ptrace_enter = false;
 
+#ifdef __ANDROID__
+/* Process.destroy() sends SIGTERM. Only the leader of a --kill-on-exit
+ * session needs to be stopped: terminate_tracee() handles its descendants
+ * in the event loop, outside the signal handler. */
+static volatile sig_atomic_t session_leader;
+
+static void stop_session(int signum UNUSED, siginfo_t *siginfo UNUSED, void *ucontext UNUSED)
+{
+	int saved_errno = errno;
+	pid_t leader = session_leader;
+	if (leader > 0)
+		kill(leader, SIGKILL);
+	errno = saved_errno;
+}
+#endif
+
 /**
  * Start @tracee->exe with the given @argv[].  This function
  * returns -errno if an error occurred, otherwise 0.
@@ -107,6 +123,10 @@ int launch_process(Tracee *tracee, char *const argv[])
 	default: /* parent */
 		/* We know the pid of the first tracee now.  */
 		tracee->pid = pid;
+#ifdef __ANDROID__
+		if (tracee->killall_on_exit)
+			session_leader = pid;
+#endif
 		return 0;
 	}
 
@@ -280,6 +300,15 @@ int event_loop()
 	/* Handle all signals.  */
 	for (signum = 0; signum < SIGRTMAX; signum++) {
 		switch (signum) {
+#ifdef __ANDROID__
+		case SIGTERM:
+			/* Do not briefly install SIG_IGN for a cancellable session. */
+			if (session_leader > 0)
+				signal_action.sa_sigaction = stop_session;
+			else
+				signal_action.sa_sigaction = (void *)SIG_IGN;
+			break;
+#endif
 		case SIGQUIT:
 		case SIGILL:
 		case SIGABRT:
@@ -339,6 +368,10 @@ int event_loop()
 			break;
 		}
 
+#ifdef __ANDROID__
+		if (pid == session_leader && (WIFEXITED(tracee_status) || WIFSIGNALED(tracee_status)))
+			session_leader = 0;
+#endif
 		/* Get information about this tracee. */
 		tracee = get_tracee(NULL, pid, true);
 		assert(tracee != NULL);

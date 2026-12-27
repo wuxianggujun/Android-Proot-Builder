@@ -428,10 +428,21 @@ static int handle_seccomp_event_common(Tracee *tracee)
 		break;
 
 	case PR_dup2:
+	{
+		int fd = (int) peek_reg(tracee, CURRENT, SYSARG_1);
+		if (fd == (int) peek_reg(tracee, CURRENT, SYSARG_2)) {
+			/* Unlike dup3, dup2(fd, fd) validates fd without changing
+			 * its close-on-exec flag. A truncated link still exists. */
+			char path[PATH_MAX];
+			status = readlink_proc_pid_fd(tracee->pid, fd, path);
+			set_result_after_seccomp(tracee, status == 0 || status == -ENAMETOOLONG ? fd : -EBADF);
+			break;
+		}
 		set_sysnum(tracee, PR_dup3);
 		poke_reg(tracee, SYSARG_3, 0);
 		restart_syscall_after_seccomp(tracee);
 		break;
+	}
 
 	case PR_access:
 		set_sysnum(tracee, PR_faccessat);
